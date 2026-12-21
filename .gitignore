@@ -1,0 +1,10 @@
+.venv/
+.conda/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.idea/
+build/
+dist/
+data/
+*.spec
