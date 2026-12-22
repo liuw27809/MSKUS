@@ -115,6 +115,17 @@ class VideoReader:
         ok, frame = self._cap.read()
         return frame if ok else None
 
+    def iter_frames(self):
+        """从第 0 帧开始顺序解码全部帧，产出 BGR 图像。"""
+        if self._cap is None or self._info is None:
+            raise RuntimeError("视频尚未打开")
+        self._cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+        while True:
+            ok, frame = self._cap.read()
+            if not ok:
+                break
+            yield frame
+
     def release(self) -> None:
         if self._cap is not None:
             self._cap.release()

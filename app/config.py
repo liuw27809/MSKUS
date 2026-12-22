@@ -9,10 +9,10 @@ from pathlib import Path
 
 APP_NAME = "MSK Ultrasound Workstation"
 ORG_NAME = "MSK Lab"
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.3.0"
 
 # 特征计算管线版本：以后特征定义或参数变化时递增，保证分析记录可追溯
-ALGORITHM_VERSION = "0.1.0"
+ALGORITHM_VERSION = "0.3.0"
 
 # 第一阶段优先支持的视频容器
 VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".m4v")

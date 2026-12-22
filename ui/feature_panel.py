@@ -1,16 +1,41 @@
-"""时序特征面板：展示 8 项特征的清单与分析状态。"""
+"""时序特征面板：选择分析区域、启动逐帧特征分析并展示进度与结果。"""
 
 from __future__ import annotations
 
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QProgressBar,
+    QPushButton,
+    QVBoxLayout,
+)
 
-from analysis.feature_extractor import FEATURES
+from analysis.feature_extractor import (
+    FEATURES,
+    MODE_FULL_FRAME,
+    MODE_LABELS,
+    MODE_ROI,
+    FeatureResult,
+)
+
+
+def _format_number(value: float) -> str:
+    return f"{value:.4g}"
 
 
 class FeaturePanel(QFrame):
+    analyze_requested = Signal()
+
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("card")
+        self._busy = False
+        self._available = False
+        self._value_labels: dict[str, tuple[QLabel, QLabel, QLabel]] = {}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(14, 12, 14, 14)
@@ -25,14 +50,125 @@ class FeaturePanel(QFrame):
         subtitle.setWordWrap(True)
         layout.addWidget(subtitle)
 
-        for spec in FEATURES:
-            row = QLabel(f"<b>{spec.label}</b><br><span style='color:#64748b'>{spec.description}</span>")
-            row.setWordWrap(True)
-            layout.addWidget(row)
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+        controls.addWidget(QLabel("分析区域"))
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItem(MODE_LABELS[MODE_FULL_FRAME], MODE_FULL_FRAME)
+        self.mode_combo.addItem(MODE_LABELS[MODE_ROI], MODE_ROI)
+        self.mode_combo.setCurrentIndex(self.mode_combo.findData(MODE_ROI))
+        controls.addWidget(self.mode_combo, 1)
+        self.analyze_button = QPushButton("开始分析")
+        self.analyze_button.setObjectName("primaryButton")
+        self.analyze_button.setEnabled(False)
+        self.analyze_button.clicked.connect(self.analyze_requested.emit)
+        controls.addWidget(self.analyze_button)
+        layout.addLayout(controls)
 
-        self.status_label = QLabel("尚未分析：导入视频后，逐帧特征计算与时间曲线将在后续阶段接入。")
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        layout.addWidget(self.progress_bar)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(5)
+        for col, text in enumerate(("指标", "均值", "最小", "最大")):
+            header = QLabel(text)
+            header.setObjectName("mutedLabel")
+            grid.addWidget(header, 0, col)
+        for row, spec in enumerate(FEATURES, start=1):
+            name = QLabel(spec.label)
+            name.setToolTip(spec.description)
+            grid.addWidget(name, row, 0)
+            labels = []
+            for col in (1, 2, 3):
+                value_label = QLabel("–")
+                value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                grid.addWidget(value_label, row, col)
+                labels.append(value_label)
+            self._value_labels[spec.key] = (labels[0], labels[1], labels[2])
+        grid.setColumnStretch(0, 1)
+        layout.addLayout(grid)
+
+        self.status_label = QLabel("尚未分析：导入视频后点击“开始分析”。")
         self.status_label.setObjectName("mutedLabel")
         self.status_label.setWordWrap(True)
-        layout.addSpacing(4)
+        layout.addSpacing(2)
         layout.addWidget(self.status_label)
+
+        self.error_label = QLabel("")
+        self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
+        self.error_label.hide()
+        layout.addWidget(self.error_label)
         layout.addStretch(1)
+
+    def current_mode(self) -> str:
+        return str(self.mode_combo.currentData())
+
+    def set_mode(self, mode: str) -> None:
+        index = self.mode_combo.findData(mode)
+        if index >= 0:
+            self.mode_combo.setCurrentIndex(index)
+
+    def set_analysis_available(self, available: bool) -> None:
+        self._available = bool(available)
+        self.analyze_button.setEnabled(self._available and not self._busy)
+
+    def set_busy(self, busy: bool) -> None:
+        self._busy = bool(busy)
+        self.mode_combo.setEnabled(not self._busy)
+        self.analyze_button.setEnabled(self._available and not self._busy)
+        self.analyze_button.setText("分析中…" if self._busy else "开始分析")
+        if self._busy:
+            self._clear_values()
+            self.error_label.hide()
+            self.progress_bar.setRange(0, 0)
+            self.status_label.setText("正在准备分析…")
+
+    def set_progress(self, done: int, total: int) -> None:
+        if total <= 0:
+            self.progress_bar.setRange(0, 0)
+            self.status_label.setText(f"正在分析：已处理 {done} 帧")
+            return
+        if self.progress_bar.maximum() != total:
+            self.progress_bar.setRange(0, total)
+        self.progress_bar.setValue(min(done, total))
+        self.status_label.setText(f"正在分析：{done} / {total} 帧")
+
+    def set_result(self, result: FeatureResult) -> None:
+        for spec in FEATURES:
+            mean, minimum, maximum = result.stats(spec.key)
+            mean_label, min_label, max_label = self._value_labels[spec.key]
+            mean_label.setText(_format_number(mean))
+            min_label.setText(_format_number(minimum))
+            max_label.setText(_format_number(maximum))
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
+        self.error_label.hide()
+        mode_label = MODE_LABELS.get(result.mode, result.mode)
+        cache_note = " · 来自缓存" if result.from_cache else ""
+        self.status_label.setText(
+            f"分析完成：{result.n_frames} 帧 · {mode_label} · 耗时 {result.elapsed_s:.3f} s{cache_note}"
+        )
+
+    def set_error(self, message: str) -> None:
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.status_label.setText("分析失败")
+        self.error_label.setText(message)
+        self.error_label.show()
+
+    def clear_result(self) -> None:
+        self._clear_values()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.error_label.hide()
+        self.status_label.setText("尚未分析：导入视频后点击“开始分析”。")
+
+    def _clear_values(self) -> None:
+        for labels in self._value_labels.values():
+            for label in labels:
+                label.setText("–")
