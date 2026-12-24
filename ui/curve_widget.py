@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QLabel, QVBoxLayou
 
 import pyqtgraph as pg
 
-from analysis.feature_extractor import FEATURES, FEATURE_LABELS, FeatureResult
+from analysis.feature_extractor import FEATURE_KEYS, FEATURE_LABELS, FEATURES, FeatureResult
 from analysis.temporal_analyzer import TemporalAnalysis
 
 pg.setConfigOptions(antialias=True)
@@ -69,7 +69,18 @@ class CurveWidget(QFrame):
     def set_result(self, result: FeatureResult, temporal: TemporalAnalysis | None = None) -> None:
         self._result = result
         self._temporal = temporal
+        self._populate_metrics(result.keys)
         self._redraw()
+
+    def _populate_metrics(self, keys) -> None:
+        previous = self.metric_combo.currentData()
+        self.metric_combo.blockSignals(True)
+        self.metric_combo.clear()
+        for key in keys:
+            self.metric_combo.addItem(FEATURE_LABELS.get(key, key), key)
+        index = self.metric_combo.findData(previous)
+        self.metric_combo.setCurrentIndex(index if index >= 0 else 0)
+        self.metric_combo.blockSignals(False)
 
     def clear(self) -> None:
         self._result = None
@@ -77,6 +88,7 @@ class CurveWidget(QFrame):
         self._x_axis = None
         self._marker = None
         self.plot.clear()
+        self._populate_metrics(list(FEATURE_KEYS))
         self.info_label.setText("分析完成后在此显示所选指标的时序曲线。")
 
     def current_key(self) -> str:
@@ -220,13 +232,17 @@ class CurveWidget(QFrame):
         maximum = extreme_info["max"]
         jump_count = len(temporal.jumps.get(key, []))
         segment_count = len(temporal.low_sharpness_segments)
-        low_label = FEATURE_LABELS.get(
-            temporal.low_sharpness_feature, temporal.low_sharpness_feature
-        )
+        if temporal.low_sharpness_feature:
+            low_label = FEATURE_LABELS.get(
+                temporal.low_sharpness_feature, temporal.low_sharpness_feature
+            )
+            low_text = f"低清晰度候选 {segment_count} 段（指标 {low_label}）"
+        else:
+            low_text = "低清晰度候选：未计算锐度指标"
         self.info_label.setText(
             f"极值：最小 {minimum['value']:.4g}（帧{minimum['frame']}） · "
             f"最大 {maximum['value']:.4g}（帧{maximum['frame']}）\n"
-            f"突变点 {jump_count} 个 · 低清晰度候选 {segment_count} 段（指标 {low_label}）"
+            f"突变点 {jump_count} 个 · {low_text}"
         )
 
     # ------------------------------------------------------------------ 交互

@@ -104,6 +104,48 @@ def test_analyze_temporal_result_object():
         analyze_temporal(result, sharpness_feature="unknown")
 
 
+def test_single_feature_result_temporal_and_export(tmp_path):
+    from analysis.feature_extractor import SHARPNESS_FEATURE_KEYS
+
+    full = _make_result([10, 10, 2, 2, 10, 10])
+
+    # 仅锐度单指标：自动把该指标用于低清晰度片段检测
+    sharp = FeatureResult(
+        values=full.values[:, [0]],
+        timestamps=full.timestamps,
+        keys=["laplacian_var"],
+        mode=MODE_ROI,
+        roi=full.roi,
+        fps=full.fps,
+        frame_count=full.n_frames,
+    )
+    analysis = analyze_temporal(sharp)
+    assert analysis.low_sharpness_feature == "laplacian_var"
+    assert len(analysis.low_sharpness_segments) == 1
+    assert set(analysis.extremes) == {"laplacian_var"}
+    paths = export_all(sharp, tmp_path / "single", "sharp", temporal=analysis)
+    assert np.load(paths["npy"]).shape == (6, 1)
+    assert paths["png"].read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
+    assert SHARPNESS_FEATURE_KEYS[0] == "laplacian_var"
+
+    # 非锐度单指标：不进行低清晰度片段检测
+    edge = FeatureResult(
+        values=full.values[:, [5]],
+        timestamps=full.timestamps,
+        keys=["edge_density"],
+        mode=MODE_ROI,
+        roi=full.roi,
+        fps=full.fps,
+        frame_count=full.n_frames,
+    )
+    edge_analysis = analyze_temporal(edge)
+    assert edge_analysis.low_sharpness_feature == ""
+    assert edge_analysis.low_sharpness_segments == []
+    assert "未计算锐度指标" in summarize_temporal(edge_analysis)
+    edge_paths = export_all(edge, tmp_path / "edge", "edge", temporal=edge_analysis)
+    assert edge_paths["png"].is_file() and edge_paths["csv"].is_file()
+
+
 def test_export_all_formats(tmp_path):
     result = _make_result([10, 10, 2, 2, 10, 10])
     analysis = analyze_temporal(result)

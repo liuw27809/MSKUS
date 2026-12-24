@@ -43,6 +43,8 @@ class FeatureAnalysisWorker(QThread):
         mode: str = MODE_ROI,
         roi: list[float] | None = None,
         cache_manager: CacheManager | None = None,
+        max_workers: int | None = None,
+        feature_keys: list[str] | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -50,6 +52,8 @@ class FeatureAnalysisWorker(QThread):
         self._mode = mode
         self._roi = list(roi) if roi is not None else None
         self._cache = cache_manager
+        self._max_workers = max_workers
+        self._feature_keys = list(feature_keys) if feature_keys is not None else None
 
     def _on_progress(self, done: int, total: int) -> None:
         self.progress.emit(done, total)
@@ -60,8 +64,13 @@ class FeatureAnalysisWorker(QThread):
             cache_key: str | None = None
             if self._cache is not None:
                 try:
-                    cache_key = self._cache.make_key(self._video_path, self._mode, self._roi)
-                except OSError:
+                    cache_key = self._cache.make_key(
+                        self._video_path,
+                        self._mode,
+                        self._roi,
+                        feature_keys=self._feature_keys,
+                    )
+                except (OSError, ValueError):
                     cache_key = None
                 if cache_key is not None:
                     cached = self._cache.load(cache_key)
@@ -76,6 +85,8 @@ class FeatureAnalysisWorker(QThread):
                 mode=self._mode,
                 roi=self._roi,
                 progress_callback=self._on_progress,
+                max_workers=self._max_workers,
+                feature_keys=self._feature_keys,
             )
             result.elapsed_s = perf_counter() - started
             if self._cache is not None and cache_key is not None:

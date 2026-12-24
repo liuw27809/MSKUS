@@ -6,7 +6,11 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from analysis.feature_extractor import FEATURE_LABELS, FeatureResult
+from analysis.feature_extractor import (
+    FEATURE_LABELS,
+    SHARPNESS_FEATURE_KEYS,
+    FeatureResult,
+)
 
 
 @dataclass
@@ -41,7 +45,7 @@ class LowSharpnessSegment:
 class TemporalAnalysis:
     extremes: dict[str, dict] = field(default_factory=dict)
     jumps: dict[str, list[JumpPoint]] = field(default_factory=dict)
-    low_sharpness_feature: str = "laplacian_var"
+    low_sharpness_feature: str = ""
     low_sharpness_threshold: float = 0.0
     low_sharpness_segments: list[LowSharpnessSegment] = field(default_factory=list)
 
@@ -165,15 +169,25 @@ def _make_segment(
 
 def analyze_temporal(
     result: FeatureResult,
-    sharpness_feature: str = "laplacian_var",
+    sharpness_feature: str | None = None,
     jump_factor: float = 3.0,
     low_threshold: float | None = None,
     min_segment_length: int = 1,
 ) -> TemporalAnalysis:
-    """对一次特征结果逐指标检测极值与突变点，并对指定清晰度指标检测低清晰度候选片段。"""
-    if sharpness_feature not in result.keys:
-        raise ValueError(f"未知清晰度指标：{sharpness_feature}")
-    analysis = TemporalAnalysis(low_sharpness_feature=sharpness_feature)
+    """对一次特征结果逐指标检测极值与突变点，并对清晰度指标检测低清晰度候选片段。
+
+    sharpness_feature 缺省时：优先用结果中的 laplacian_var，其次 tenengrad、brenner；
+    若结果中不包含任何锐度指标，则跳过低清晰度片段检测。
+    """
+    if sharpness_feature is not None:
+        if sharpness_feature not in result.keys:
+            raise ValueError(f"结果中不包含指标：{sharpness_feature}")
+        target_feature: str | None = sharpness_feature
+    else:
+        target_feature = next(
+            (key for key in SHARPNESS_FEATURE_KEYS if key in result.keys), None
+        )
+    analysis = TemporalAnalysis(low_sharpness_feature=target_feature or "")
 
     for key in result.keys:
         series = result.series(key)
@@ -182,19 +196,22 @@ def analyze_temporal(
         jumps, _ = detect_jumps(series, result.timestamps, factor=jump_factor)
         analysis.jumps[key] = jumps
 
-    segments, threshold = detect_low_sharpness_segments(
-        result.series(sharpness_feature),
-        result.timestamps,
-        threshold=low_threshold,
-        min_length=min_segment_length,
-    )
-    analysis.low_sharpness_segments = segments
-    analysis.low_sharpness_threshold = threshold
+    if target_feature is not None:
+        segments, threshold = detect_low_sharpness_segments(
+            result.series(target_feature),
+            result.timestamps,
+            threshold=low_threshold,
+            min_length=min_segment_length,
+        )
+        analysis.low_sharpness_segments = segments
+        analysis.low_sharpness_threshold = threshold
     return analysis
 
 
 def summarize_temporal(analysis: TemporalAnalysis) -> str:
     """生成可直接展示的低清晰度摘要文字。"""
+    if not analysis.low_sharpness_feature:
+        return "低清晰度候选片段：0 段（本次未计算锐度指标）"
     label = FEATURE_LABELS.get(analysis.low_sharpness_feature, analysis.low_sharpness_feature)
     count = len(analysis.low_sharpness_segments)
     if count == 0:

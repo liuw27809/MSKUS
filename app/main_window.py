@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from analysis.feature_extractor import MODE_LABELS, MODE_ROI, FeatureResult
+from analysis.feature_extractor import FEATURE_LABELS, MODE_LABELS, MODE_ROI, FeatureResult
 from analysis.result_exporter import export_all
 from analysis.temporal_analyzer import TemporalAnalysis, analyze_temporal
 from app.config import APP_NAME, APP_VERSION, AppConfig
@@ -68,6 +68,8 @@ class MainWindow(QMainWindow):
         self.setMinimumSize(1080, 680)
 
         self._build_ui()
+        if self.config.analysis_workers > 0:
+            self.feature_panel.set_workers(self.config.analysis_workers)
         self._build_actions()
         self._apply_project(None)
         self._update_header()
@@ -387,6 +389,8 @@ class MainWindow(QMainWindow):
 
         mode = self.feature_panel.current_mode()
         roi = self.project.rect_roi().to_list() if mode == MODE_ROI else None
+        workers = self.feature_panel.workers()
+        feature_keys = self.feature_panel.selected_feature_keys()
         self._analysis_token += 1
         token = self._analysis_token
         worker = FeatureAnalysisWorker(
@@ -394,6 +398,8 @@ class MainWindow(QMainWindow):
             mode=mode,
             roi=roi,
             cache_manager=self.cache_manager,
+            max_workers=workers,
+            feature_keys=feature_keys,
             parent=self,
         )
         worker.progress.connect(self._on_analysis_progress)
@@ -404,7 +410,20 @@ class MainWindow(QMainWindow):
         self._analysis_running = True
         self.feature_panel.set_busy(True)
         self._update_actions()
-        self.statusBar().showMessage(f"正在分析逐帧特征（{MODE_LABELS.get(mode, mode)}）…")
+        if self.config.analysis_workers != workers:
+            self.config.analysis_workers = workers
+            try:
+                self.config.save()
+            except OSError:
+                pass
+        scope_text = (
+            "全部指标"
+            if feature_keys is None
+            else f"单指标 {FEATURE_LABELS.get(feature_keys[0], feature_keys[0])}"
+        )
+        self.statusBar().showMessage(
+            f"正在分析逐帧特征（{MODE_LABELS.get(mode, mode)} · {scope_text} · {workers} 线程）…"
+        )
         worker.start()
 
     def _on_analysis_progress(self, done: int, total: int) -> None:

@@ -41,6 +41,7 @@ class AppConfig:
     recent_projects: list[str] = field(default_factory=list)
     last_import_dir: str = ""
     last_export_dir: str = ""
+    analysis_workers: int = 0  # 0 表示使用默认值
     max_recent: int = 8
 
     def add_recent(self, project_file: str) -> None:
@@ -67,6 +68,10 @@ class AppConfig:
             cfg.recent_projects = [str(p) for p in recent if isinstance(p, str)][: cfg.max_recent]
         cfg.last_import_dir = str(raw.get("last_import_dir", ""))
         cfg.last_export_dir = str(raw.get("last_export_dir", ""))
+        try:
+            cfg.analysis_workers = max(0, int(raw.get("analysis_workers", 0)))
+        except (TypeError, ValueError):
+            cfg.analysis_workers = 0
         return cfg
 
     def save(self, path: Path | None = None) -> Path:

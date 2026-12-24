@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from analysis.feature_extractor import FEATURE_KEYS, MODE_ROI, FeatureResult
+from analysis.feature_extractor import FEATURE_KEYS, MODE_ROI, FeatureResult, resolve_feature_keys
 from app.config import ALGORITHM_VERSION, app_data_dir
 
 _FINGERPRINT_CHUNK = 1024 * 1024  # 首尾各取 1 MB 计算内容指纹
@@ -49,7 +49,7 @@ class CacheManager:
             "mode": mode,
             "roi": [round(float(v), 6) for v in roi] if (mode == MODE_ROI and roi is not None) else None,
             "algorithm_version": algorithm_version,
-            "features": list(feature_keys or FEATURE_KEYS),
+            "features": resolve_feature_keys(feature_keys),
         }
         encoded = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()
@@ -82,9 +82,14 @@ class CacheManager:
                 values = np.asarray(data["values"], dtype=np.float64)
                 timestamps = np.asarray(data["timestamps"], dtype=np.float64)
                 meta = json.loads(str(data["meta"].item()))
-            if values.ndim != 2 or values.shape[0] != timestamps.shape[0]:
+            keys = list(meta.get("keys", []))
+            if not keys or len(set(keys)) != len(keys):
                 return None
-            if list(meta.get("keys", [])) != FEATURE_KEYS:
+            if any(key not in FEATURE_KEYS for key in keys):
+                return None
+            if values.ndim != 2 or values.shape[1] != len(keys):
+                return None
+            if values.shape[0] != timestamps.shape[0]:
                 return None
             result = FeatureResult.from_meta(meta, values, timestamps)
         except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):

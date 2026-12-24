@@ -4,7 +4,13 @@ import pytest
 
 from app.config import AppConfig
 from app.main_window import MainWindow
-from analysis.feature_extractor import FEATURE_KEYS, MODE_FULL_FRAME, MODE_ROI
+from analysis.feature_extractor import (
+    FEATURE_KEYS,
+    MODE_FULL_FRAME,
+    MODE_ROI,
+    default_workers,
+    max_workers_limit,
+)
 from storage.cache_manager import CacheManager
 from storage.project_repository import ProjectRepository
 
@@ -40,13 +46,21 @@ def test_analysis_panel_background_run_and_cache(qapp, sample_video, tmp_path):
 
     assert win.load_video(str(sample_video))
     assert win.feature_panel.analyze_button.isEnabled()
+    assert win.feature_panel.workers() == default_workers()
+    assert win.feature_panel.worker_spin.maximum() == max_workers_limit()
+    win.feature_panel.set_workers(2)
+    assert win.feature_panel.workers() == 2
 
     # 第一次分析：后台线程计算，展示进度、耗时与 8 项指标
     win.feature_panel.analyze_button.click()
     assert win._analysis_running
     assert not win.feature_panel.analyze_button.isEnabled()
+    assert not win.feature_panel.worker_spin.isEnabled()
     assert not win.new_action.isEnabled()
+    assert "2 线程" in win.statusBar().currentMessage()
     _wait_for_analysis(win, qapp)
+    assert win.config.analysis_workers == 2
+    assert win.feature_panel.worker_spin.isEnabled()
     status = win.feature_panel.status_label.text()
     assert status.startswith("分析完成：12 帧")
     assert "耗时" in status and "来自缓存" not in status
@@ -97,6 +111,34 @@ def test_analysis_panel_background_run_and_cache(qapp, sample_video, tmp_path):
     status = win.feature_panel.status_label.text()
     assert "全帧" in status and "来自缓存" not in status
     assert len(list((tmp_path / "cache").glob("*.npz"))) == 2
+
+    # 单指标分析：只计算所选指标并单独展示曲线
+    win.feature_panel.set_feature_scope("laplacian_var")
+    assert win.feature_panel.selected_feature_keys() == ["laplacian_var"]
+    assert "单指标" in win.feature_panel.feature_combo.currentText()
+    win.feature_panel.analyze_button.click()
+    _wait_for_analysis(win, qapp)
+    assert win.current_result.keys == ["laplacian_var"]
+    assert win.current_result.values.shape == (12, 1)
+    assert "单指标：Laplacian Variance" in win.feature_panel.status_label.text()
+    for key in FEATURE_KEYS:
+        text = win.feature_panel._value_labels[key][0].text()
+        if key == "laplacian_var":
+            assert text != "–"
+        else:
+            assert text == "–"
+    assert win.curve_widget.metric_combo.count() == 1
+    assert win.curve_widget.current_key() == "laplacian_var"
+    assert "低清晰度候选" in win.curve_widget.info_label.text()
+    assert len(list((tmp_path / "cache").glob("*.npz"))) == 3
+    single_export = tmp_path / "export_single"
+    assert win._export_results(single_export)
+    assert (single_export / "sample.png").is_file()
+    assert (single_export / "sample.csv").read_text(encoding="utf-8").splitlines()[0].split(",") == [
+        "frame",
+        "timestamp_s",
+        "laplacian_var",
+    ]
 
     # 修改 ROI 后清空旧结果与曲线，需重新分析
     win.roi_widget.x1_spin.setValue(0.15)

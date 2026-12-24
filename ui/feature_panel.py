@@ -11,15 +11,19 @@ from PySide6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QVBoxLayout,
 )
 
 from analysis.feature_extractor import (
     FEATURES,
+    FEATURE_LABELS,
     MODE_FULL_FRAME,
     MODE_LABELS,
     MODE_ROI,
     FeatureResult,
+    default_workers,
+    max_workers_limit,
 )
 
 
@@ -66,6 +70,34 @@ class FeaturePanel(QFrame):
         self.analyze_button.clicked.connect(self.analyze_requested.emit)
         controls.addWidget(self.analyze_button)
         layout.addLayout(controls)
+
+        scope_row = QHBoxLayout()
+        scope_row.setSpacing(6)
+        scope_row.addWidget(QLabel("计算指标"))
+        self.feature_combo = QComboBox()
+        self.feature_combo.addItem("全部指标（8 项）", None)
+        for spec in FEATURES:
+            self.feature_combo.addItem(f"单指标：{spec.label}", spec.key)
+            self.feature_combo.setItemData(
+                self.feature_combo.count() - 1, spec.description, Qt.ToolTipRole
+            )
+        scope_row.addWidget(self.feature_combo, 1)
+        layout.addLayout(scope_row)
+
+        thread_row = QHBoxLayout()
+        thread_row.setSpacing(6)
+        thread_row.addWidget(QLabel("计算线程"))
+        self.worker_spin = QSpinBox()
+        self.worker_spin.setRange(1, max_workers_limit())
+        self.worker_spin.setValue(default_workers())
+        self.worker_spin.setToolTip(
+            f"并行计算线程数（1–{max_workers_limit()}）；只影响速度，不影响计算结果"
+        )
+        thread_row.addWidget(self.worker_spin)
+        thread_hint = QLabel(f"1–{max_workers_limit()}，仅影响速度，不改变结果")
+        thread_hint.setObjectName("mutedLabel")
+        thread_row.addWidget(thread_hint, 1)
+        layout.addLayout(thread_row)
 
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
@@ -124,9 +156,27 @@ class FeaturePanel(QFrame):
         self._available = bool(available)
         self.analyze_button.setEnabled(self._available and not self._busy)
 
+    def workers(self) -> int:
+        return int(self.worker_spin.value())
+
+    def set_workers(self, count: int) -> None:
+        self.worker_spin.setValue(max(1, min(int(count), max_workers_limit())))
+
+    def selected_feature_keys(self) -> list[str] | None:
+        """返回 None 表示全部指标，否则返回单指标 key 列表。"""
+        key = self.feature_combo.currentData()
+        return None if key is None else [str(key)]
+
+    def set_feature_scope(self, key: str | None) -> None:
+        index = self.feature_combo.findData(key)
+        if index >= 0:
+            self.feature_combo.setCurrentIndex(index)
+
     def set_busy(self, busy: bool) -> None:
         self._busy = bool(busy)
         self.mode_combo.setEnabled(not self._busy)
+        self.feature_combo.setEnabled(not self._busy)
+        self.worker_spin.setEnabled(not self._busy)
         self.analyze_button.setEnabled(self._available and not self._busy)
         self.analyze_button.setText("分析中…" if self._busy else "开始分析")
         self.export_button.setEnabled(self._has_result and not self._busy)
@@ -147,7 +197,11 @@ class FeaturePanel(QFrame):
         self.status_label.setText(f"正在分析：{done} / {total} 帧")
 
     def set_result(self, result: FeatureResult) -> None:
+        self._clear_values()
+        available = set(result.keys)
         for spec in FEATURES:
+            if spec.key not in available:
+                continue
             mean, minimum, maximum = result.stats(spec.key)
             mean_label, min_label, max_label = self._value_labels[spec.key]
             mean_label.setText(_format_number(mean))
@@ -159,9 +213,16 @@ class FeaturePanel(QFrame):
         self._has_result = True
         self.export_button.setEnabled(True)
         mode_label = MODE_LABELS.get(result.mode, result.mode)
+        if len(result.keys) == 1:
+            scope_label = f"单指标：{FEATURE_LABELS.get(result.keys[0], result.keys[0])}"
+        elif len(result.keys) == len(FEATURES):
+            scope_label = "全部指标"
+        else:
+            scope_label = f"指标 {len(result.keys)} 项"
         cache_note = " · 来自缓存" if result.from_cache else ""
         self.status_label.setText(
-            f"分析完成：{result.n_frames} 帧 · {mode_label} · 耗时 {result.elapsed_s:.3f} s{cache_note}"
+            f"分析完成：{result.n_frames} 帧 · {mode_label} · {scope_label} · "
+            f"耗时 {result.elapsed_s:.3f} s{cache_note}"
         )
 
     def set_error(self, message: str) -> None:

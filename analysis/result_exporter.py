@@ -80,16 +80,22 @@ def export_plot_png(
     x_axis = result.timestamps if result.fps > 0 else np.arange(result.n_frames, dtype=float)
     x_label = "Time (s)" if result.fps > 0 else "Frame"
 
-    figure = Figure(figsize=(12, 7), dpi=140, facecolor=PNG_BACKGROUND)
+    keys = list(result.keys)
+    count = len(keys)
+    cols = 1 if count == 1 else 2
+    rows = max(1, int(np.ceil(count / cols)))
+    figsize = (8, 4) if count == 1 else (12, max(4.5, 1.6 * rows + 1.0))
+    figure = Figure(figsize=figsize, dpi=140, facecolor=PNG_BACKGROUND)
     canvas = FigureCanvasAgg(figure)
-    axes = figure.subplots(4, 2, sharex=True)
+    axes_grid = figure.subplots(rows, cols, sharex=True, squeeze=False)
+    flat_axes = list(axes_grid.flat)
     mode = result.mode
     figure.suptitle(
         f"{result.n_frames} frames | {result.fps:.2f} FPS | mode: {mode}",
         fontsize=11,
     )
 
-    for axis, key in zip(axes.flat, result.keys):
+    for axis, key in zip(flat_axes, keys):
         series = result.series(key)
         label = FEATURE_LABELS.get(key, key)
         axis.plot(x_axis, series, color="#2563eb", linewidth=1.5, marker="o", markersize=2.5)
@@ -137,8 +143,11 @@ def export_plot_png(
                     zorder=4,
                 )
 
-    for axis in axes[-1, :]:
-        axis.set_xlabel(x_label, fontsize=8)
+    for axis in flat_axes[count:]:
+        axis.set_visible(False)
+    for axis in axes_grid[-1, :]:
+        if axis.get_visible():
+            axis.set_xlabel(x_label, fontsize=8)
     figure.tight_layout(rect=(0, 0, 1, 0.96))
     canvas.draw()
     figure.savefig(target, format="png", facecolor=PNG_BACKGROUND)
