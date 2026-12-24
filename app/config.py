@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "MSK Ultrasound Workstation"
 ORG_NAME = "MSK Lab"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.4.0"
 
 # 特征计算管线版本：以后特征定义或参数变化时递增，保证分析记录可追溯
 ALGORITHM_VERSION = "0.3.0"
@@ -40,6 +40,7 @@ def config_path() -> Path:
 class AppConfig:
     recent_projects: list[str] = field(default_factory=list)
     last_import_dir: str = ""
+    last_export_dir: str = ""
     max_recent: int = 8
 
     def add_recent(self, project_file: str) -> None:
@@ -65,6 +66,7 @@ class AppConfig:
         if isinstance(recent, list):
             cfg.recent_projects = [str(p) for p in recent if isinstance(p, str)][: cfg.max_recent]
         cfg.last_import_dir = str(raw.get("last_import_dir", ""))
+        cfg.last_export_dir = str(raw.get("last_export_dir", ""))
         return cfg
 
     def save(self, path: Path | None = None) -> Path:

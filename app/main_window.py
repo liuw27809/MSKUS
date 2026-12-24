@@ -20,7 +20,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from analysis.feature_extractor import MODE_LABELS, MODE_ROI
+from analysis.feature_extractor import MODE_LABELS, MODE_ROI, FeatureResult
+from analysis.result_exporter import export_all
+from analysis.temporal_analyzer import TemporalAnalysis, analyze_temporal
 from app.config import APP_NAME, APP_VERSION, AppConfig
 from core.frame_provider import FrameProvider
 from core.roi_manager import RectROI
@@ -28,6 +30,7 @@ from core.task_manager import FeatureAnalysisWorker
 from core.video_reader import VideoInfo
 from storage.cache_manager import CacheManager
 from storage.project_repository import Project, ProjectRepository
+from ui.curve_widget import CurveWidget
 from ui.feature_panel import FeaturePanel
 from ui.project_panel import ProjectPanel
 from ui.roi_widget import RoiWidget
@@ -57,6 +60,8 @@ class MainWindow(QMainWindow):
         self._analysis_worker: FeatureAnalysisWorker | None = None
         self._analysis_running = False
         self._analysis_token = 0
+        self.current_result: FeatureResult | None = None
+        self.temporal_result: TemporalAnalysis | None = None
 
         self.setWindowTitle(APP_NAME)
         self.resize(1360, 860)
@@ -106,6 +111,10 @@ class MainWindow(QMainWindow):
         self.timeline.frame_requested.connect(self._show_frame)
         video_layout.addWidget(self.timeline)
 
+        self.curve_widget = CurveWidget()
+        self.curve_widget.frame_requested.connect(self._show_frame)
+        video_layout.addWidget(self.curve_widget)
+
         right_panel = QWidget()
         right_panel.setMinimumWidth(300)
         right_layout = QVBoxLayout(right_panel)
@@ -118,6 +127,7 @@ class MainWindow(QMainWindow):
 
         self.feature_panel = FeaturePanel()
         self.feature_panel.analyze_requested.connect(self._start_analysis)
+        self.feature_panel.export_requested.connect(self._on_export_requested)
         right_layout.addWidget(self.feature_panel, 1)
 
         splitter = QSplitter(Qt.Horizontal)
@@ -205,7 +215,7 @@ class MainWindow(QMainWindow):
         self.video_widget.show_placeholder()
         self.video_widget.set_roi(self.project.rect_roi())
         self.timeline.clear()
-        self.feature_panel.clear_result()
+        self._clear_analysis_result()
         self.video_info_label.setText("分辨率 –  ·  帧率 –  ·  帧数 –  ·  时长 –")
         self._apply_project(self.project)
         self.project_panel.set_status("新项目尚未保存")
@@ -239,7 +249,7 @@ class MainWindow(QMainWindow):
         self.project.video_info = info.to_dict()
         self._current_frame = 0
         self._analysis_token += 1
-        self.feature_panel.clear_result()
+        self._clear_analysis_result()
 
         self._apply_project(self.project)
         self.timeline.set_video_info(info)
@@ -260,7 +270,7 @@ class MainWindow(QMainWindow):
             self.video_widget.show_placeholder()
             self.video_widget.set_roi(None)
             self.timeline.clear()
-            self.feature_panel.clear_result()
+            self._clear_analysis_result()
             self.video_info_label.setText("分辨率 –  ·  帧率 –  ·  帧数 –  ·  时长 –")
         else:
             self.roi_widget.set_roi(project.rect_roi())
@@ -280,7 +290,7 @@ class MainWindow(QMainWindow):
         self.video_widget.set_roi(roi)
         # ROI 变化后旧分析结果不再对应当前参数
         self._analysis_token += 1
-        self.feature_panel.clear_result()
+        self._clear_analysis_result()
         self._mark_dirty()
 
     def _mark_dirty(self) -> None:
@@ -322,6 +332,8 @@ class MainWindow(QMainWindow):
         self._current_frame = int(index)
         self.video_widget.show_frame(frame)
         self.timeline.set_frame(self._current_frame)
+        if self.current_result is not None:
+            self.curve_widget.set_frame(self._current_frame)
 
     @staticmethod
     def _format_video_info(info: VideoInfo) -> str:
@@ -400,13 +412,23 @@ class MainWindow(QMainWindow):
             return
         self.feature_panel.set_progress(done, total)
 
-    def _on_analysis_succeeded(self, token: int, result) -> None:
+    def _clear_analysis_result(self) -> None:
+        self.current_result = None
+        self.temporal_result = None
+        self.feature_panel.clear_result()
+        self.curve_widget.clear()
+
+    def _on_analysis_succeeded(self, token: int, result: FeatureResult) -> None:
         if token != self._analysis_token:
             return
         self._analysis_running = False
         self._analysis_worker = None
+        self.current_result = result
+        self.temporal_result = analyze_temporal(result)
         self.feature_panel.set_busy(False)
         self.feature_panel.set_result(result)
+        self.curve_widget.set_result(result, self.temporal_result)
+        self.curve_widget.set_frame(self._current_frame)
         self._update_actions()
         cache_note = "（来自缓存）" if result.from_cache else ""
         self.statusBar().showMessage(
@@ -430,6 +452,67 @@ class MainWindow(QMainWindow):
             self._analysis_worker = None
         if worker is not None:
             worker.deleteLater()
+
+    # ------------------------------------------------------------------ 结果导出
+    @staticmethod
+    def _export_stem(name: str) -> str:
+        cleaned = "".join("_" if ch in '<>:"/\\|?*' else ch for ch in name).strip(" .")
+        cleaned = cleaned.replace(" ", "_")
+        return cleaned or "analysis"
+
+    def _on_export_requested(self) -> None:
+        if self.current_result is None:
+            return
+        if self.config.last_export_dir:
+            start_dir = self.config.last_export_dir
+        elif self.project is not None and self.project.video_path:
+            start_dir = str(Path(self.project.video_path).parent)
+        else:
+            start_dir = str(Path.home())
+        directory = QFileDialog.getExistingDirectory(self, "导出分析结果", start_dir)
+        if not directory:
+            return
+        self.config.last_export_dir = directory
+        try:
+            self.config.save()
+        except OSError:
+            pass
+        self._export_results(directory)
+
+    def _export_results(self, directory: str | Path) -> bool:
+        """把当前分析结果导出为 CSV / NPY / JSON / PNG 到指定目录。"""
+        if self.current_result is None:
+            return False
+        base_name = self.project.name if self.project is not None else ""
+        if not base_name and self.project is not None and self.project.video_path:
+            base_name = Path(self.project.video_path).stem
+        stem = self._export_stem(base_name or "analysis")
+        extra = {
+            "project": {
+                "id": self.project.id if self.project is not None else None,
+                "name": self.project.name if self.project is not None else None,
+                "tissue_type": self.project.tissue_type if self.project is not None else None,
+                "scan_mode": self.project.scan_mode if self.project is not None else None,
+                "notes": self.project.notes if self.project is not None else None,
+                "roi": self.project.roi if self.project is not None else None,
+                "video_path": self.project.video_path if self.project is not None else None,
+            }
+        }
+        try:
+            paths = export_all(
+                self.current_result,
+                directory,
+                stem,
+                temporal=self.temporal_result,
+                extra=extra,
+            )
+        except OSError as exc:
+            QMessageBox.critical(self, "导出失败", f"无法导出分析结果：\n{exc}")
+            return False
+        self.statusBar().showMessage(
+            f"已导出 {len(paths)} 个文件到：{directory}", 10000
+        )
+        return True
 
     # ------------------------------------------------------------------ 关闭与关于
     def _confirm_discard(self) -> bool:

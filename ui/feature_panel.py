@@ -29,12 +29,14 @@ def _format_number(value: float) -> str:
 
 class FeaturePanel(QFrame):
     analyze_requested = Signal()
+    export_requested = Signal()
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName("card")
         self._busy = False
         self._available = False
+        self._has_result = False
         self._value_labels: dict[str, tuple[QLabel, QLabel, QLabel]] = {}
 
         layout = QVBoxLayout(self)
@@ -103,6 +105,11 @@ class FeaturePanel(QFrame):
         self.error_label.setWordWrap(True)
         self.error_label.hide()
         layout.addWidget(self.error_label)
+
+        self.export_button = QPushButton("导出结果…")
+        self.export_button.setEnabled(False)
+        self.export_button.clicked.connect(self.export_requested.emit)
+        layout.addWidget(self.export_button)
         layout.addStretch(1)
 
     def current_mode(self) -> str:
@@ -122,6 +129,7 @@ class FeaturePanel(QFrame):
         self.mode_combo.setEnabled(not self._busy)
         self.analyze_button.setEnabled(self._available and not self._busy)
         self.analyze_button.setText("分析中…" if self._busy else "开始分析")
+        self.export_button.setEnabled(self._has_result and not self._busy)
         if self._busy:
             self._clear_values()
             self.error_label.hide()
@@ -148,6 +156,8 @@ class FeaturePanel(QFrame):
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(100)
         self.error_label.hide()
+        self._has_result = True
+        self.export_button.setEnabled(True)
         mode_label = MODE_LABELS.get(result.mode, result.mode)
         cache_note = " · 来自缓存" if result.from_cache else ""
         self.status_label.setText(
@@ -155,6 +165,8 @@ class FeaturePanel(QFrame):
         )
 
     def set_error(self, message: str) -> None:
+        self._has_result = False
+        self.export_button.setEnabled(False)
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)
         self.status_label.setText("分析失败")
@@ -162,6 +174,8 @@ class FeaturePanel(QFrame):
         self.error_label.show()
 
     def clear_result(self) -> None:
+        self._has_result = False
+        self.export_button.setEnabled(False)
         self._clear_values()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(0)

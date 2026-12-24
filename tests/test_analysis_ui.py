@@ -57,6 +57,33 @@ def test_analysis_panel_background_run_and_cache(qapp, sample_video, tmp_path):
     assert win.new_action.isEnabled()
     assert len(list((tmp_path / "cache").glob("*.npz"))) == 1
 
+    # 曲线与视频双向联动 + 时序分析标注
+    curve = win.curve_widget
+    assert curve._result is win.current_result
+    assert curve._x_axis is not None and len(curve._x_axis) == 12
+    assert "极值" in curve.info_label.text()
+    assert "突变点" in curve.info_label.text()
+    assert "低清晰度候选" in curve.info_label.text()
+    win.timeline.slider.setValue(4)
+    assert win._current_frame == 4
+    assert curve._marker is not None
+    assert curve._marker.value() == pytest.approx(win.current_result.timestamps[4])
+    selected = curve.select_frame_at_x(win.current_result.timestamps[7])
+    assert selected == 7
+    assert win._current_frame == 7
+    assert win.timeline.slider.value() == 7
+    curve.set_metric("edge_density")
+    assert curve.current_key() == "edge_density"
+    assert curve._marker is not None
+    assert win.feature_panel.export_button.isEnabled()
+
+    # 导出四种格式
+    export_dir = tmp_path / "export"
+    assert win._export_results(export_dir)
+    for suffix in (".csv", ".npy", ".json", ".png"):
+        target = export_dir / f"sample{suffix}"
+        assert target.is_file() and target.stat().st_size > 0
+
     # 相同参数再次分析：命中缓存
     win.feature_panel.analyze_button.click()
     _wait_for_analysis(win, qapp)
@@ -71,9 +98,12 @@ def test_analysis_panel_background_run_and_cache(qapp, sample_video, tmp_path):
     assert "全帧" in status and "来自缓存" not in status
     assert len(list((tmp_path / "cache").glob("*.npz"))) == 2
 
-    # 修改 ROI 后清空旧结果，需重新分析
+    # 修改 ROI 后清空旧结果与曲线，需重新分析
     win.roi_widget.x1_spin.setValue(0.15)
     assert win.feature_panel.status_label.text().startswith("尚未分析")
+    assert win.current_result is None and win.temporal_result is None
+    assert win.curve_widget._result is None
+    assert not win.feature_panel.export_button.isEnabled()
     assert all(
         labels[0].text() == "–" for labels in win.feature_panel._value_labels.values()
     )
